@@ -1,26 +1,128 @@
 @import "tailwindcss";
 
+@theme {
+  --color-olive: #344438;
+  --color-olive-hover: #29362C;
+  --color-olive-dark: #1F2922;
+  --color-olive-light: #425748;
+
+  --color-ivory: #F7F2E9;
+  --color-ivory-tint: #FBF8F2;
+  --color-ivory-dark: #EAE1D2;
+
+  --color-sage: #DDE5D6;
+  --color-sage-hover: #CBD7C2;
+  --color-sage-light: #EEF3EA;
+  --color-sage-border: #C4D2BB;
+
+  --color-peach: #E8CFC2;
+  --color-peach-light: #F5E8E0;
+  --color-peach-dark: #D4B4A2;
+
+  --color-charcoal: #25241F;
+  --color-charcoal-muted: #5A584F;
+  --color-charcoal-light: #828076;
+
+  --color-borderLight: #E3DACD;
+  --color-sand: #E8DED2;
+  --color-lightSage: #DDE5D6;
+
+  --font-serif: var(--font-serif), 'DM Serif Display', Georgia, serif;
+  --font-sans: var(--font-sans), 'Manrope', system-ui, -apple-system, sans-serif;
+
+  --shadow-card: 0 4px 20px -2px rgba(37, 36, 31, 0.05);
+  --shadow-elevated: 0 16px 36px -6px rgba(37, 36, 31, 0.08), 0 4px 12px -2px rgba(37, 36, 31, 0.03);
+  --shadow-highlight: 0 0 0 2px #344438, 0 8px 24px -4px rgba(52, 68, 56, 0.15);
+  --shadow-subtle: 0 2px 8px 0 rgba(37, 36, 31, 0.04);
+}
+
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --olive: #344438;
+  --ivory: #F7F2E9;
+  --sage: #DDE5D6;
+  --peach: #E8CFC2;
+  --charcoal: #25241F;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+* {
+  box-sizing: border-box;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  scroll-behavior: smooth;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background-color: #F7F2E9;
+  color: #25241F;
+  direction: ltr;
+  font-family: var(--font-sans), 'Manrope', system-ui, -apple-system, sans-serif;
+}
+
+/* Headings with DM Serif Display */
+h1, h2, h3, .font-serif {
+  font-family: var(--font-serif), 'DM Serif Display', Georgia, serif;
+  font-feature-settings: 'lnum' 1;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #F7F2E9;
+}
+::-webkit-scrollbar-thumb {
+  background: #C4D2BB;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #344438;
+}
+
+/* Accordion Smooth Transition */
+.faq-content {
+  max-height: 0;
+  overflow: hidden;
+  transition: max-height 0.4s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s ease;
+  opacity: 0;
+}
+
+.faq-content.open {
+  max-height: 500px;
+  opacity: 1;
+}
+
+/* Focus outline */
+*:focus-visible {
+  outline: 2px solid #344438;
+  outline-offset: 2px;
+}
+
+/* Subtle image scale */
+.zoom-on-hover {
+  transition: transform 0.5s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.zoom-on-hover:hover {
+  transform: scale(1.03);
+}
+
+/* Video Modal Animation */
+@keyframes modalScale {
+  0% {
+    opacity: 0;
+    transform: scale(0.96) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-modal {
+  animation: modalScale 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
