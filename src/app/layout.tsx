@@ -33,7 +33,7 @@ export const metadata: Metadata = {
   },
 };
 
-const META_PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID || '953953297574398';
+const META_PIXEL_ID = process.env.NEXT_PUBLIC_META_PIXEL_ID || '1676888927174830';
 
 export default function RootLayout({
   children,
