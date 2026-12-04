@@ -196,10 +196,10 @@ export default function CheckoutPage({ market }: CheckoutPageProps) {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => null);
 
-      if (!res.ok || !data.success) {
-        setApiError(data.error || t.errors.genericError);
+      if (!res.ok || !data?.success) {
+        setApiError(data?.error || t.errors.genericError);
         setIsSubmitting(false);
         return;
       }

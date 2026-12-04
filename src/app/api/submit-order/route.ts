@@ -1,10 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { promises as fs } from 'fs';
-import path from 'path';
-import { getBundleById, Market, ColorId, BundleId, formatPrice } from '@/lib/config';
+import { getBundleById, MARKETS, Market, ColorId, BundleId, PRODUCT_SPEC, formatPrice } from '@/lib/config';
 import { validatePhone, normalizePhone, validatePostalCode, generateOrderRef, getOrderTimestamp } from '@/lib/utils';
 import { sendTelegramOrderNotification } from '@/lib/telegram';
-import { getSupabaseAdmin } from '@/lib/supabase';
+import { findOrderByIdempotencyKey, saveOrderRecord, StoredOrderRecord } from '@/lib/orders';
 
 interface OrderRequestBody {
   market: Market;
@@ -21,76 +19,15 @@ interface OrderRequestBody {
   idempotencyKey?: string;
 }
 
-type NotificationStatus = 'pending' | 'sent' | 'failed';
-
-interface StoredOrderRecord {
-  orderRef: string;
-  idempotencyKey?: string;
-  market: Market;
-  bundleId: BundleId;
-  quantity: number;
-  totalAmount: number;
-  colors: ColorId[];
-  status: 'new';
-  notificationStatus: NotificationStatus;
-  createdAt: string;
-}
-
-// In-memory idempotency & delivery state cache (with file-backed persistence fallback)
-const orderCache = new Map<string, StoredOrderRecord>();
-const ORDER_LOG_PATH = path.join(process.cwd(), '.travea-orders.json');
-
-async function persistOrderRecord(record: StoredOrderRecord): Promise<void> {
-  // 1. Optional Supabase persistence if configured
-  try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (supabaseAdmin) {
-      await supabaseAdmin.from('orders').upsert(
-        {
-          order_ref: record.orderRef,
-          idempotency_key: record.idempotencyKey || null,
-          market: record.market,
-          bundle_id: record.bundleId,
-          quantity: record.quantity,
-          total_amount: record.totalAmount,
-          colors: record.colors,
-          status: record.status,
-          notification_status: record.notificationStatus,
-          created_at: record.createdAt,
-        },
-        { onConflict: 'order_ref' }
-      );
-    }
-  } catch {
-    // Continue with local fallback if Supabase table is unavailable
-  }
-
-  // 2. Local server-side file record (gitignored)
-  try {
-    let existing: StoredOrderRecord[] = [];
-    try {
-      const raw = await fs.readFile(ORDER_LOG_PATH, 'utf-8');
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) existing = parsed;
-    } catch {
-      existing = [];
-    }
-
-    const idx = existing.findIndex((o) => o.orderRef === record.orderRef);
-    if (idx >= 0) {
-      existing[idx] = record;
-    } else {
-      existing.push(record);
-    }
-    await fs.writeFile(ORDER_LOG_PATH, JSON.stringify(existing.slice(-500), null, 2), 'utf-8');
-  } catch {
-    // Non-fatal in read-only environments
-  }
-}
-
 export async function POST(req: NextRequest) {
   try {
-    const body: OrderRequestBody = await req.json();
+    let body: OrderRequestBody;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ success: false, error: 'Invalid request body.' }, { status: 400 });
+    }
+
     const { market, bundleId, colors, customer, idempotencyKey } = body;
 
     // 1. Validate Market
@@ -176,58 +113,76 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 5. Idempotency check
-    const cleanKey = typeof idempotencyKey === 'string' && idempotencyKey.trim() ? idempotencyKey.trim() : undefined;
-    if (cleanKey && orderCache.has(cleanKey)) {
-      const existing = orderCache.get(cleanKey)!;
-      if (existing.notificationStatus === 'sent') {
+    // 5. Idempotency check across memory + persisted order store
+    const cleanKey =
+      typeof idempotencyKey === 'string' && idempotencyKey.trim()
+        ? idempotencyKey.trim()
+        : undefined;
+
+    if (cleanKey) {
+      const existingOrder = await findOrderByIdempotencyKey(cleanKey);
+      if (existingOrder) {
+        // If notification is still pending, safely retry delivery without creating a duplicate order
+        if (existingOrder.notificationStatus === 'pending') {
+          const retryResult = await sendTelegramOrderNotification({
+            orderRef: existingOrder.orderRef,
+            market: existingOrder.market,
+            bundle,
+            colors: existingOrder.colors,
+            customer: existingOrder.customer,
+            orderDate: existingOrder.orderDate,
+          });
+
+          existingOrder.retryCount += 1;
+          if (retryResult.success) {
+            existingOrder.notificationStatus = 'sent';
+            existingOrder.notifiedAt = new Date().toISOString();
+          } else {
+            existingOrder.notificationStatus = retryResult.retryable ? 'pending' : 'failed';
+          }
+          await saveOrderRecord(existingOrder);
+        }
+
         return NextResponse.json({
           success: true,
-          orderRef: existing.orderRef,
-          market: existing.market,
+          orderRef: existingOrder.orderRef,
+          market: existingOrder.market,
           bundle: {
             id: bundle.id,
             label: bundle.label[market],
             quantity: bundle.quantity,
             price: bundle.price,
           },
-          colors: existing.colors,
-          total: formatPrice(existing.totalAmount),
+          colors: existingOrder.colors,
+          total: formatPrice(existingOrder.totalAmount),
         });
       }
     }
 
-    // 6. Server-side order creation (separated from notification delivery)
-    const existingPending = cleanKey ? orderCache.get(cleanKey) : undefined;
-    const orderRef = existingPending ? existingPending.orderRef : generateOrderRef(market);
+    // 6. Create and persist the order FIRST (decoupled from Telegram notification)
+    const orderRef = generateOrderRef(market);
     const orderDate = getOrderTimestamp(market);
     const normalizedPhone = normalizePhone(customer.phone, market);
-    const totalAmount = bundle.price + bundle.shipping;
+    const unitPrice = Number((bundle.price / bundle.quantity).toFixed(2));
+    const totalAmount = Number((bundle.price + bundle.shipping).toFixed(2));
+    const marketInfo = MARKETS[market];
 
     const orderRecord: StoredOrderRecord = {
       orderRef,
       idempotencyKey: cleanKey,
       market,
+      productName: PRODUCT_SPEC.name,
       bundleId: bundle.id,
+      bundleLabel: bundle.label[market],
       quantity: bundle.quantity,
+      colors,
+      unitPrice,
+      bundlePrice: bundle.price,
+      discount: bundle.savingsNum,
+      shipping: bundle.shipping,
       totalAmount,
-      colors,
-      status: 'new',
-      notificationStatus: 'pending',
-      createdAt: new Date().toISOString(),
-    };
-
-    if (cleanKey) {
-      orderCache.set(cleanKey, orderRecord);
-    }
-    await persistOrderRecord(orderRecord);
-
-    // 7. Deliver Telegram notification from protected server-side endpoint
-    const telegramResult = await sendTelegramOrderNotification({
-      orderRef,
-      market,
-      bundle,
-      colors,
+      currency: marketInfo.currency,
+      paymentMethod: market === 'es' ? 'Pago contra reembolso (COD)' : 'Pagamento à cobrança (COD)',
       customer: {
         fullName: customer.fullName.trim(),
         phone: normalizedPhone,
@@ -236,46 +191,58 @@ export async function POST(req: NextRequest) {
         postalCode: customer.postalCode.trim(),
         notes: customer.notes?.trim() || undefined,
       },
+      status: 'new',
+      notificationStatus: 'pending',
+      retryCount: 0,
       orderDate,
-    });
+      createdAt: new Date().toISOString(),
+    };
 
-    if (!telegramResult.success) {
-      orderRecord.notificationStatus = telegramResult.retryable ? 'pending' : 'failed';
-      if (cleanKey) {
-        orderCache.set(cleanKey, orderRecord);
-      }
-      await persistOrderRecord(orderRecord);
-
+    const isSaved = await saveOrderRecord(orderRecord);
+    if (!isSaved) {
       return NextResponse.json(
         {
           success: false,
           error:
             market === 'es'
-              ? 'No hemos podido confirmar tu pedido en este momento. Por favor, inténtalo de nuevo en unos segundos.'
-              : 'Não foi possível confirmar a sua encomenda neste momento. Por favor, tente novamente dentro de alguns segundos.',
+              ? 'No hemos podido guardar tu pedido en este momento. Por favor, inténtalo de nuevo.'
+              : 'Não foi possível guardar a sua encomenda neste momento. Por favor, tente novamente.',
         },
-        { status: 502 }
+        { status: 500 }
       );
     }
 
-    // 8. Mark notification as sent only after Telegram confirms ok: true
-    orderRecord.notificationStatus = 'sent';
-    if (cleanKey) {
-      orderCache.set(cleanKey, orderRecord);
-    }
-    await persistOrderRecord(orderRecord);
+    // 7. Trigger Telegram notification — failure MUST NOT fail a saved customer order
+    const telegramResult = await sendTelegramOrderNotification({
+      orderRef: orderRecord.orderRef,
+      market: orderRecord.market,
+      bundle,
+      colors: orderRecord.colors,
+      customer: orderRecord.customer,
+      orderDate: orderRecord.orderDate,
+    });
 
+    if (telegramResult.success) {
+      orderRecord.notificationStatus = 'sent';
+      orderRecord.notifiedAt = new Date().toISOString();
+    } else {
+      orderRecord.notificationStatus = telegramResult.retryable ? 'pending' : 'failed';
+      orderRecord.retryCount += 1;
+    }
+    await saveOrderRecord(orderRecord);
+
+    // 8. Return confirmation to customer once order is safely saved
     return NextResponse.json({
       success: true,
-      orderRef,
-      market,
+      orderRef: orderRecord.orderRef,
+      market: orderRecord.market,
       bundle: {
         id: bundle.id,
         label: bundle.label[market],
         quantity: bundle.quantity,
         price: bundle.price,
       },
-      colors,
+      colors: orderRecord.colors,
       total: formatPrice(totalAmount),
     });
   } catch {

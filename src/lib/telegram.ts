@@ -14,6 +14,7 @@ export interface TelegramOrderPayload {
     notes?: string;
   };
   orderDate: string;
+  isTestOrder?: boolean;
 }
 
 export function escapeTelegramHtml(input: string): string {
@@ -37,8 +38,12 @@ export function formatTelegramOrderMessage(data: TelegramOrderPayload): string {
   const paymentMethod =
     data.market === 'es' ? 'Pago contra reembolso (COD)' : 'Pagamento à cobrança (COD)';
 
+  const headerLine = data.isTestOrder
+    ? '🧪 <b>[TEST ORDER — DO NOT FULFILL]</b>\n🛍️ <b>TRAVEA TEST ORDER</b>'
+    : '🛍️ <b>NEW TRAVEA ORDER</b>';
+
   const lines: string[] = [
-    '🛍️ <b>NEW TRAVEA ORDER</b>',
+    headerLine,
     '━━━━━━━━━━━━━━━━━━',
     '<b>📦 ORDER DETAILS</b>',
     `Order ID: <code>#${escapeTelegramHtml(data.orderRef)}</code>`,
@@ -88,7 +93,7 @@ export function formatTelegramOrderMessage(data: TelegramOrderPayload): string {
 
 export async function sendTelegramOrderNotification(
   payload: TelegramOrderPayload
-): Promise<{ success: boolean; retryable?: boolean }> {
+): Promise<{ success: boolean; retryable?: boolean; messageId?: number }> {
   const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
   const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
 
@@ -99,7 +104,7 @@ export async function sendTelegramOrderNotification(
     chatId.startsWith('YOUR_')
   ) {
     console.error('[Travéa] Missing server-side Telegram configuration.');
-    return { success: false, retryable: false };
+    return { success: false, retryable: true };
   }
 
   const text = formatTelegramOrderMessage(payload);
@@ -126,7 +131,7 @@ export async function sendTelegramOrderNotification(
 
       const resData = await res.json().catch(() => null);
       if (res.ok && resData && resData.ok === true) {
-        return { success: true };
+        return { success: true, messageId: resData.result?.message_id };
       }
 
       const isTransient = res.status >= 500 || res.status === 429;
